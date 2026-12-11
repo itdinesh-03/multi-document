@@ -5,15 +5,17 @@ A React and Node.js/TypeScript application for uploading PDF, CSV, and TXT docum
 ## Architecture
 
 - `frontend/`: React + TypeScript upload, prompt, status, findings, and copy-report UI.
-- `backend/`: Express + TypeScript API, modular document extraction, Gemini/mock analysis, and SQLite persistence.
-- `backend/schema.sql`: relational SQLite schema. Projects, documents, extracted content, facts, analyses, findings, and evidence are linked with foreign keys.
+- `backend/`: Express + TypeScript API, modular document extraction, Gemini/mock analysis, and PostgreSQL persistence.
+- `backend/migrations/`: versioned SQL migrations for projects, documents, extracted content, facts, analyses, findings, and evidence.
 - `storage/uploads/`: private files saved under generated names; original names are metadata only.
+
+Backend code follows a feature/layer structure: `app.ts` wires middleware and API routes, `config/` validates environment and initializes PostgreSQL/upload settings, `routes/` maps URLs to handlers, `controllers/` handles HTTP requests, and `services/` owns persistence and shared workbench state. Shared error handling and rate limits live in `middleware/`.
 
 The analysis path keeps documents separate: each accepted document is parsed individually, facts retain source locations, and deterministic comparison runs over selected documents. Gemini enriches deterministic findings with a structured summary and evidence-linked insights. The mock provider does not send facts or prompts to an external service.
 
 ## Run locally
 
-Requires Node.js 20+.
+Requires Node.js 20+ and PostgreSQL. Set `DATABASE_URL` to a PostgreSQL connection URL whose database is `multi_document`; the configured role needs permission to create the database if it does not exist.
 
 ```bash
 cp -n .env.example .env
@@ -30,14 +32,16 @@ npm install
 npm run dev
 ```
 
-Open `http://localhost:5173`. SQLite initializes automatically at `backend/data/workbench.sqlite` by default. Configuration is read from the workspace-root `.env` when starting the backend from its directory. Set `DATABASE_PATH` and `UPLOAD_DIR` to change the database and upload locations.
+Open `http://localhost:5173`. On startup, the backend creates the configured PostgreSQL database when missing and applies pending migrations from `backend/migrations/`. Configuration is read from the workspace-root `.env` when starting the backend from its directory. Set `DATABASE_URL` and `UPLOAD_DIR` to change the database and upload locations. `MAX_DOCUMENTS` limits files in a single upload request; `MAX_ANALYSIS_DOCUMENTS` limits processed documents in a workspace and in one analysis. The optional SQLite importer is safe to rerun and keeps the original SQLite file unchanged.
+
+To preserve data from an existing SQLite installation, run `cd backend && npm run db:import-sqlite` once before starting the server. It imports the configured `DATABASE_PATH` (or `backend/data/workbench.sqlite` by default) into PostgreSQL.
 
 ## Completed functionality
 
 - Create and reload a persistent workspace.
-- Multi-file upload with per-file and total request limits, generated private filenames, SHA-256 duplicate detection, extension/MIME checks, and PDF signature validation.
+- Multi-file upload with a configurable per-request file count, per-file and total-request size limits, generated private filenames, SHA-256 duplicate detection, extension/MIME checks, and PDF signature validation. The default allows 10 files per upload and up to 20 processed documents per analysis/workspace.
 - PDF text extraction with page references, CSV row/column extraction, and TXT line extraction.
-- Independent facts and source evidence persisted in SQLite.
+- Independent facts and source evidence persisted in PostgreSQL.
 - User instructions select relevant fields where recognizable; deterministic discrepancy/missing-field comparison is supplemented by structured Gemini summaries and contextual insights.
 - Results clearly separate extracted values from deterministic interpretation and can be copied as JSON.
 - Invalid, unsupported, duplicate, empty, unreadable, or malformed documents return a failure status/message without stopping other files in the batch.
@@ -60,7 +64,7 @@ Open `http://localhost:5173`. SQLite initializes automatically at `backend/data/
 - PDF and text files are read into memory, bounded by configurable file-size limits; large-document chunking/queueing is not implemented.
 - Gemini fact input is bounded by `MAX_AI_FACTS` and `MAX_AI_CONTEXT_CHARS`; exceeding either limit returns an error rather than silently truncating evidence.
 - Field extraction and normalization are heuristic and may miss facts or compare unlike periods/units incorrectly. Findings require human verification.
-- SQLite is suitable for the local demo, not concurrent multi-instance production deployment.
+- The in-process analysis queue is not durable across restarts; PostgreSQL persistence itself supports concurrent clients.
 - The UI displays evidence references but does not render a document preview or jump to its source.
 - No authentication, access control, retention scheduler, malware scanner, or encryption-at-rest is configured.
 
@@ -83,6 +87,7 @@ npm run build
 ```
 
 Automated tests cover comparison, extraction provenance, structured Gemini output validation, and rejection of model-generated evidence references that do not map to extracted facts.
+The backend integration tests require PostgreSQL and a role with `CREATEDB`/`DROP DATABASE` privileges; they create and remove a uniquely named test database.
 
 ## Productionisation
 
@@ -91,5 +96,5 @@ Add authentication and ownership checks, a managed relational database, schema m
 ## AI tool and implementation decisions
 
 - AI development tool used for this implementation: GitHub Copilot SDK in VS Code.
-- Decisions made in this implementation: SQLite keeps local setup self-contained; extraction is split by format; facts and evidence are relationally persisted; exact comparisons remain deterministic; Gemini adds contextual insights while validating generated evidence against extracted facts.
+- Decisions made in this implementation: PostgreSQL stores relational project, document, fact, analysis, finding, and evidence data; extraction is split by format; exact comparisons remain deterministic; Gemini adds contextual insights while validating generated evidence against extracted facts.
 - Candidate/maintainer should review the changes and accurately describe their own contributions and any decisions they personally made before submitting.

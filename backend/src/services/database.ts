@@ -1,146 +1,243 @@
-import Database from "better-sqlite3";
-import fs from "node:fs";
-import path from "node:path";
-import { DocumentRecord, Finding } from "../types";
+import type { PoolClient } from "pg";
+import { database } from "../config/database";
+import type { AnalysisRecord, DocumentRecord, ProjectRecord } from "../types";
 
-type Project = { id: string; name: string; description?: string; createdAt: string };
-type Analysis = {
-  id: string;
-  projectId: string;
-  documentIds: string[];
-  instruction: string;
-  analysisType: string;
-  status: string;
-  modelName: string;
-  createdAt: string;
-  completedAt?: string;
-  findings: Finding[];
-};
-
-const databasePath = path.resolve(process.cwd(), process.env.DATABASE_PATH ?? "./data/workbench.sqlite");
-fs.mkdirSync(path.dirname(databasePath), { recursive: true });
-export const database = new Database(databasePath);
-fs.chmodSync(databasePath, 0o600);
-
-database.pragma("foreign_keys = ON");
-database.exec(fs.readFileSync(path.resolve(__dirname, "../../schema.sql"), "utf8"));
-
-function parseJson<T>(value: string): T {
-  return JSON.parse(value) as T;
+async function transaction<T>(callback: (client: PoolClient) => Promise<T>): Promise<T> {
+  const client = await database.connect();
+  try {
+    await client.query("BEGIN");
+    const result = await callback(client);
+    await client.query("COMMIT");
+    return result;
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
 }
 
-export function loadProjects(): Project[] {
-  return database.prepare("SELECT id, name, description, created_at AS createdAt FROM projects ORDER BY created_at DESC").all() as Project[];
+export async function closeDatabase(): Promise<void> {
+  await database.end();
 }
 
-export function saveProject(project: Project): void {
-  database.prepare("INSERT INTO projects (id, name, description, created_at) VALUES (?, ?, ?, ?)").run(project.id, project.name, project.description ?? null, project.createdAt);
+export async function loadProjects(): Promise<ProjectRecord[]> {
+  const result = await database.query(
+    'SELECT id, name, description, created_at AS "createdAt" FROM projects ORDER BY created_at DESC',
+  );
+  return result.rows.map((row) => ({
+    id: row.id,
+    name: row.name,
+    description: row.description ?? undefined,
+    createdAt: new Date(row.createdAt).toISOString(),
+  }));
 }
 
-export function loadDocuments(): DocumentRecord[] {
-  const rows = database.prepare("SELECT * FROM documents").all() as Array<Record<string, unknown>>;
-  return rows.map((row) => {
-    const id = String(row.id);
-    const contents = database.prepare("SELECT page_number AS pageNumber, content, metadata FROM document_contents WHERE document_id = ? ORDER BY id").all(id) as Array<{ pageNumber: number | null; content: string; metadata: string | null }>;
-    const facts = database.prepare("SELECT field_name AS field, value, normalized_value AS normalizedValue, source, confidence FROM extracted_facts WHERE document_id = ? ORDER BY id").all(id) as Array<{ field: string; value: string; normalizedValue: string | null; source: string; confidence: number }>;
-    return {
-      id,
-      projectId: String(row.project_id),
-      originalName: String(row.original_name),
-      storedPath: String(row.stored_path),
-      mimeType: String(row.mime_type),
-      fileSize: Number(row.file_size),
-      fileHash: String(row.file_hash),
-      processingStatus: String(row.status) as DocumentRecord["processingStatus"],
-      createdAt: String(row.created_at),
-      extractedText: String(row.extracted_text),
-      errorMessage: row.error_message ? String(row.error_message) : undefined,
-      contents: contents.map((content) => ({ pageNumber: content.pageNumber ?? undefined, content: content.content, metadata: content.metadata ? parseJson<object>(content.metadata) : undefined })),
-      facts: facts.map((fact) => ({
-        documentId: id,
-        documentName: String(row.original_name),
-        field: fact.field,
-        value: parseJson(fact.value),
-        normalizedValue: fact.normalizedValue === null ? undefined : parseJson(fact.normalizedValue),
-        source: parseJson(fact.source),
-        confidence: fact.confidence,
-      })),
+export async function saveProject(project: ProjectRecord): Promise<void> {
+  await database.query(
+    "INSERT INTO projects (id, name, description, created_at) VALUES ($1, $2, $3, $4)",
+    [project.id, project.name, project.description ?? null, project.createdAt],
+  );
+}
+
+export async function loadDocuments(): Promise<DocumentRecord[]> {
+  const [documents, contents, facts] = await Promise.all([
+    database.query("SELECT * FROM documents"),
+    database.query("SELECT * FROM document_contents ORDER BY id"),
+    database.query("SELECT * FROM extracted_facts ORDER BY id"),
+  ]);
+  const contentsByDocument = new Map<string, DocumentRecord["contents"]>();
+  for (const content of contents.rows) {
+    const items = contentsByDocument.get(content.document_id) ?? [];
+    items.push({
+      pageNumber: content.page_number ?? undefined,
+      content: content.content,
+      metadata: content.metadata ?? undefined,
+    });
+    contentsByDocument.set(content.document_id, items);
+  }
+  const factsByDocument = new Map<string, DocumentRecord["facts"]>();
+  for (const fact of facts.rows) {
+    const items = factsByDocument.get(fact.document_id) ?? [];
+    items.push({
+      documentId: fact.document_id,
+      documentName: "",
+      field: fact.field_name,
+      value: fact.value,
+      normalizedValue: fact.normalized_value ?? undefined,
+      source: fact.source,
+      confidence: fact.confidence,
+    });
+    factsByDocument.set(fact.document_id, items);
+  }
+
+  return documents.rows.map((row) => {
+    const document: DocumentRecord = {
+      id: row.id,
+      projectId: row.project_id,
+      originalName: row.original_name,
+      storedPath: row.stored_path,
+      mimeType: row.mime_type,
+      fileSize: row.file_size,
+      fileHash: row.file_hash,
+      processingStatus: row.status,
+      createdAt: new Date(row.created_at).toISOString(),
+      extractedText: row.extracted_text,
+      errorMessage: row.error_message ?? undefined,
+      contents: contentsByDocument.get(row.id) ?? [],
+      facts: factsByDocument.get(row.id) ?? [],
     };
+    for (const fact of document.facts) fact.documentName = document.originalName;
+    return document;
   });
 }
 
-export function saveDocument(document: DocumentRecord): void {
-  const insertDocument = database.prepare(`
-    INSERT INTO documents (id, project_id, original_name, stored_path, mime_type, file_size, file_hash, status, created_at, extracted_text, error_message)
-    VALUES (@id, @projectId, @originalName, @storedPath, @mimeType, @fileSize, @fileHash, @processingStatus, @createdAt, @extractedText, @errorMessage)
-  `);
-  const insertContent = database.prepare("INSERT INTO document_contents (document_id, page_number, content, metadata) VALUES (?, ?, ?, ?)");
-  const insertFact = database.prepare("INSERT INTO extracted_facts (document_id, field_name, value, normalized_value, source, confidence) VALUES (?, ?, ?, ?, ?, ?)");
-  database.transaction(() => {
-    insertDocument.run({ ...document, errorMessage: document.errorMessage ?? null });
-    for (const content of document.contents) insertContent.run(document.id, content.pageNumber ?? null, content.content, content.metadata ? JSON.stringify(content.metadata) : null);
-    for (const fact of document.facts) insertFact.run(document.id, fact.field, JSON.stringify(fact.value), fact.normalizedValue === undefined ? null : JSON.stringify(fact.normalizedValue), JSON.stringify(fact.source), fact.confidence);
-  })();
-}
-
-export function removeDocument(id: string): void {
-  database.prepare("DELETE FROM documents WHERE id = ?").run(id);
-}
-
-export function loadAnalyses(): Analysis[] {
-  const rows = database.prepare("SELECT * FROM analyses ORDER BY created_at").all() as Array<Record<string, unknown>>;
-  return rows.map((row) => {
-    const findings = database.prepare("SELECT * FROM findings WHERE analysis_id = ? ORDER BY rowid").all(String(row.id)) as Array<Record<string, unknown>>;
-    return {
-      id: String(row.id),
-      projectId: String(row.project_id),
-      documentIds: parseJson<string[]>(String(row.document_ids)),
-      instruction: String(row.instruction),
-      analysisType: String(row.analysis_type),
-      status: String(row.status),
-      modelName: String(row.model_name),
-      createdAt: String(row.created_at),
-      completedAt: row.completed_at ? String(row.completed_at) : undefined,
-      findings: findings.map((finding) => {
-        const evidence = database.prepare("SELECT * FROM finding_evidence WHERE finding_id = ? ORDER BY id").all(String(finding.id)) as Array<Record<string, unknown>>;
-        return {
-          id: String(finding.id),
-          analysisId: String(row.id),
-          type: String(finding.type) as Finding["type"],
-          field: finding.field ? String(finding.field) : undefined,
-          severity: String(finding.severity) as Finding["severity"],
-          description: String(finding.description),
-          interpretation: finding.interpretation ? String(finding.interpretation) : undefined,
-          evidence: evidence.map((item) => ({
-            documentId: String(item.document_id),
-            documentName: String(item.document_name),
-            value: parseJson(String(item.observed_value)),
-            source: parseJson(String(item.source_location)),
-          })),
-        };
-      }),
-    };
-  });
-}
-
-export function saveAnalysis(analysis: Analysis): void {
-  const insertAnalysis = database.prepare(`
-    INSERT INTO analyses (id, project_id, document_ids, instruction, analysis_type, status, model_name, created_at, completed_at)
-    VALUES (@id, @projectId, @documentIds, @instruction, @analysisType, @status, @modelName, @createdAt, @completedAt)
-  `);
-  const insertFinding = database.prepare(`
-    INSERT INTO findings (id, analysis_id, type, field, severity, description, interpretation)
-    VALUES (@id, @analysisId, @type, @field, @severity, @description, @interpretation)
-  `);
-  const insertEvidence = database.prepare(`
-    INSERT INTO finding_evidence (finding_id, document_id, document_name, observed_value, source_location)
-    VALUES (?, ?, ?, ?, ?)
-  `);
-  database.transaction(() => {
-    insertAnalysis.run({ ...analysis, documentIds: JSON.stringify(analysis.documentIds), completedAt: analysis.completedAt ?? null });
-    for (const finding of analysis.findings) {
-      insertFinding.run({ ...finding, interpretation: finding.interpretation ?? null });
-      for (const evidence of finding.evidence) insertEvidence.run(finding.id, evidence.documentId, evidence.documentName, JSON.stringify(evidence.value), JSON.stringify(evidence.source));
+export async function saveDocument(document: DocumentRecord): Promise<void> {
+  await transaction(async (client) => {
+    await client.query(
+      `INSERT INTO documents
+        (id, project_id, original_name, stored_path, mime_type, file_size, file_hash, status, created_at, extracted_text, error_message)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+      [
+        document.id,
+        document.projectId,
+        document.originalName,
+        document.storedPath,
+        document.mimeType,
+        document.fileSize,
+        document.fileHash,
+        document.processingStatus,
+        document.createdAt,
+        document.extractedText,
+        document.errorMessage ?? null,
+      ],
+    );
+    for (const content of document.contents) {
+      await client.query(
+        "INSERT INTO document_contents (document_id, page_number, content, metadata) VALUES ($1, $2, $3, $4::jsonb)",
+        [document.id, content.pageNumber ?? null, content.content, JSON.stringify(content.metadata ?? null)],
+      );
     }
-  })();
+    for (const fact of document.facts) {
+      await client.query(
+        `INSERT INTO extracted_facts (document_id, field_name, value, normalized_value, source, confidence)
+         VALUES ($1, $2, $3::jsonb, $4::jsonb, $5::jsonb, $6)`,
+        [
+          document.id,
+          fact.field,
+          JSON.stringify(fact.value),
+          JSON.stringify(fact.normalizedValue ?? null),
+          JSON.stringify(fact.source),
+          fact.confidence,
+        ],
+      );
+    }
+  });
+}
+
+export async function removeDocument(id: string): Promise<void> {
+  await transaction(async (client) => {
+    await client.query("DELETE FROM analyses WHERE document_ids ? $1", [id]);
+    await client.query("DELETE FROM finding_evidence WHERE document_id = $1", [id]);
+    await client.query("DELETE FROM documents WHERE id = $1", [id]);
+  });
+}
+
+export async function removeAnalysis(id: string): Promise<void> {
+  await database.query("DELETE FROM analyses WHERE id = $1", [id]);
+}
+
+export async function loadAnalyses(): Promise<AnalysisRecord[]> {
+  const [analyses, findings, evidence] = await Promise.all([
+    database.query('SELECT * FROM analyses ORDER BY created_at'),
+    database.query("SELECT * FROM findings ORDER BY id"),
+    database.query("SELECT * FROM finding_evidence ORDER BY id"),
+  ]);
+  const evidenceByFinding = new Map<string, AnalysisRecord["findings"][number]["evidence"]>();
+  for (const row of evidence.rows) {
+    const items = evidenceByFinding.get(row.finding_id) ?? [];
+    items.push({
+      documentId: row.document_id,
+      documentName: row.document_name,
+      value: row.observed_value,
+      source: row.source_location,
+    });
+    evidenceByFinding.set(row.finding_id, items);
+  }
+  const findingsByAnalysis = new Map<string, AnalysisRecord["findings"]>();
+  for (const row of findings.rows) {
+    const items = findingsByAnalysis.get(row.analysis_id) ?? [];
+    items.push({
+      id: row.id,
+      analysisId: row.analysis_id,
+      type: row.type,
+      field: row.field ?? undefined,
+      severity: row.severity,
+      description: row.description,
+      interpretation: row.interpretation ?? undefined,
+      evidence: evidenceByFinding.get(row.id) ?? [],
+    });
+    findingsByAnalysis.set(row.analysis_id, items);
+  }
+  return analyses.rows.map((row) => ({
+    id: row.id,
+    projectId: row.project_id,
+    documentIds: row.document_ids,
+    instruction: row.instruction,
+    analysisType: row.analysis_type,
+    status: row.status,
+    modelName: row.model_name,
+    createdAt: new Date(row.created_at).toISOString(),
+    completedAt: row.completed_at ? new Date(row.completed_at).toISOString() : undefined,
+    findings: findingsByAnalysis.get(row.id) ?? [],
+  }));
+}
+
+export async function saveAnalysis(analysis: AnalysisRecord): Promise<void> {
+  await transaction(async (client) => {
+    await client.query(
+      `INSERT INTO analyses
+        (id, project_id, document_ids, instruction, analysis_type, status, model_name, created_at, completed_at)
+       VALUES ($1, $2, $3::jsonb, $4, $5, $6, $7, $8, $9)`,
+      [
+        analysis.id,
+        analysis.projectId,
+        JSON.stringify(analysis.documentIds),
+        analysis.instruction,
+        analysis.analysisType,
+        analysis.status,
+        analysis.modelName,
+        analysis.createdAt,
+        analysis.completedAt ?? null,
+      ],
+    );
+    for (const finding of analysis.findings) {
+      await client.query(
+        `INSERT INTO findings (id, analysis_id, type, field, severity, description, interpretation)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+        [
+          finding.id,
+          finding.analysisId,
+          finding.type,
+          finding.field ?? null,
+          finding.severity,
+          finding.description,
+          finding.interpretation ?? null,
+        ],
+      );
+      for (const item of finding.evidence) {
+        await client.query(
+          `INSERT INTO finding_evidence (finding_id, document_id, document_name, observed_value, source_location)
+           VALUES ($1, $2, $3, $4::jsonb, $5::jsonb)`,
+          [
+            finding.id,
+            item.documentId,
+            item.documentName,
+            JSON.stringify(item.value),
+            JSON.stringify(item.source),
+          ],
+        );
+      }
+    }
+  });
 }

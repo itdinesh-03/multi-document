@@ -46,3 +46,23 @@ export interface Finding {
     source: SourceLocation;
   }>;
 }
+
+export interface ProjectRecord {
+  id: string;
+  name: string;
+  description?: string;
+  createdAt: string;
+}
+
+export interface AnalysisRecord {
+  id: string;
+  projectId: string;
+  instruction: string;
+  analysisType: "comparison" | "summary" | "discrepancy" | "custom";
+  documentIds: string[];
+  status: string;
+  modelName: string;
+  createdAt: string;
+  completedAt?: string;
+  findings: Finding[];
+}
