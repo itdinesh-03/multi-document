@@ -5,10 +5,14 @@
 **/*.tsbuildinfo
 
 # Ignore Backend specific files
-backend/data/
 backend/node_modules/
+backend/dist/
+backend/data/
 backend/storage/uploads/
 
-#
+# Ignore Frontend specific files
+frontend/node_modules/
+frontend/dist/
 
+# Ignore storage uploads
 storage/uploads/

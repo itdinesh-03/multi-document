@@ -1,0 +1,5 @@
+employee_id,employee_name,department,annual_salary_inr
+EMP-001,Avery Example,Engineering,900000
+EMP-002,Morgan Sample,Finance,720000
+EMP-003,Taylor Demo,Operations,600000
+EMP-004,Casey Test,Engineering,840000

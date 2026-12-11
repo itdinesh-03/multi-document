@@ -1,0 +1,13 @@
+SYNTHETIC SAMPLE — NOT A REAL COMPANY
+
+Company name: ABC Technologies Ltd
+Registration number: REG-12345
+Registered address: 14 Riverfront Road, Surat, Gujarat, India
+Industry: Information Technology Services
+Website: https://example.test
+Contact email: contact@example.test
+Primary contact: Jordan Sample
+Employee count: 25
+Established: 2018
+
+This file intentionally repeats some application details for comparison.

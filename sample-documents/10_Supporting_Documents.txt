@@ -1,0 +1,14 @@
+SYNTHETIC SAMPLE — NOT A REAL CONTRACT OR CUSTOMER RECORD
+
+Company: ABC Technologies Ltd
+Contract reference: CONTRACT-DEMO-2025-03
+Service obligation: Provide software maintenance and support.
+Effective date: 1 January 2025
+Review date: 1 January 2026
+Payment term: Within 30 calendar days of invoice.
+Required supporting information:
+- Current business licence
+- Proof of registered address
+- Latest annual financial statement
+
+No current renewed licence is included in this sample pack.
