@@ -13,6 +13,8 @@ Backend code follows a feature/layer structure: `app.ts` wires middleware and AP
 
 The analysis path keeps documents separate: each accepted document is parsed individually, facts retain source locations, and deterministic comparison runs over selected documents. Gemini enriches deterministic findings with a structured summary and evidence-linked insights. The mock provider does not send facts or prompts to an external service.
 
+Detailed guides for using the UI, API endpoints, backend architecture, configuration, and database migrations are in [`docs/`](./docs/README.md).
+
 ## Run locally
 
 Requires Node.js 20+ and PostgreSQL. Set `DATABASE_URL` to a PostgreSQL connection URL whose database is `multi_document`; the configured role needs permission to create the database if it does not exist.
