@@ -1,0 +1,4 @@
+Company Name: ABC Technologies Ltd
+Registration Number: REG-1001
+Address: 14 Market Road, Bengaluru
+Revenue: ₹50 lakh

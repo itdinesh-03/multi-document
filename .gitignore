@@ -1,0 +1,14 @@
+.env
+**/.env
+**/node_modules/
+**/dist/
+**/*.tsbuildinfo
+
+# Ignore Backend specific files
+backend/data/
+backend/node_modules/
+backend/storage/uploads/
+
+#
+
+storage/uploads/
